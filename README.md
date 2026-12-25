@@ -119,6 +119,7 @@ While `notifyProgress` is off, the Source keeps no batch and drops one stored ea
 | --- | --- | --- |
 | Tickets start: a worker is on them | `Started: <n> tickets` and one line `<origin> "<title>"` per ticket | Once no other ticket started for `batchSettleSeconds`, or at the latest five times that after the first ticket it lists started |
 | The ticket asks a question | `Question on <origin> "<title>":` and the question | At once |
+| Someone answers that question outside Signal | `<origin> "<title>": the question was answered in <Source>:` and the first 200 characters of the answer | At once |
 | A worker reports it blocked | `<origin> "<title>" is blocked:` and the report | At once |
 | A worker reports it failed | `<origin> "<title>" failed:` and the report | At once |
 | Every ticket of the batch ended | `Finished: <n> tickets`, with `(<k> reported earlier)` after a partial summary, and one line per ticket not reported yet: `is done`, `is merged`, `was closed without merging`, `was dropped: nothing to do` or `was stopped by a person`, with the link of its own pull request when it has one | Once no other ticket ended for `batchSettleSeconds` |
@@ -150,6 +151,7 @@ Linear ENG-20 "Fix footer" was closed without merging
 - An open ticket that no longer exists in dsh-superagent leaves the batch. One that ended stays until a summary reports it.
 - Start and summary messages go to the group without a quote. Quoting one starts a new request.
 - A question, block or failure of a ticket that started in Signal is a reply to the request that started it. A ticket from another Source gets it in the group without a quote; quote it to answer, and the answer goes to that ticket.
+- The first message a person sends the ticket after its question counts as the answer. It has to be written at least 5 seconds after the question. A stop, an empty message, a new delegation of the Linear issue, and a comment on a pull request the ticket follows (unless the question was raised there) do not count. A comment that mentions the app on Linear counts with dsh-superagent-linear newer than 0.4.0, which passes the comment on by itself. A question answered in Signal gets no second notice. Quoting an answered question still sends the message to the worker, as a later instruction.
 - No message announces a single ticket's end. A Signal request still gets dsh-superagent's own reply on it.
 - On its first start the Source announces nothing from before; it starts watching from then on.
 - After a long dsh outage the next start or summary covers what happened meanwhile.

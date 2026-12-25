@@ -1,13 +1,16 @@
 import { type Batch, flushBatch, loadBatch, observe } from './batch.ts'
 import { HEALTH, SOURCE, groupInternalId, type SignalConfig } from './config.ts'
 import { ticketThreadId } from './intake.ts'
-import { originLabel, subject } from './labels.ts'
+import { originLabel, sourceName, subject } from './labels.ts'
 import { KEYS, type NotifiedRecord } from './state.ts'
-import type { ChannelRef, SourceContext, Ticket, TicketChange, TicketCursor } from './types.ts'
+import type { ChannelRef, SourceContext, Ticket, TicketChange, TicketCursor, Trigger } from './types.ts'
 
 export const NOTICE_INTERVAL_MS = 5000
 export const HOST_HEALTH_ENTRIES: readonly string[] = ['reply', 'relay', 'assessment', 'notice', 'runtime', 'evals', 'models', 'worker', 'launch', 'delivery', 'archive', HEALTH]
 const DETAIL_MAX = 300
+const ANSWER_MAX = 200
+/** Someone who saw the question writes later than this; less can be a message from before it, by a clock that is ahead. */
+const ANSWER_AFTER_MS = 5000
 const PAGE = 100
 const KEPT_KEYS = 20
 
@@ -39,6 +42,27 @@ export function noticeText(kind: NoticeKind, ticket: Ticket, origin: string): st
     case 'blocked': return `${about} is blocked:\n${latestReport(ticket)?.summary ?? ''}${answer}`
     case 'failed': return `${about} failed:\n${latestReport(ticket)?.summary ?? ''}${answer}`
   }
+}
+
+/** What a person wrote in a message; a delegated Linear Issue brings its description but no comment. */
+function wrote({ source, meta, text }: Trigger): string {
+  const opens = source === 'linear' && (meta.kind === 'session' || meta.kind === 'chain')
+  const said = typeof meta.comment === 'string' ? meta.comment : opens ? '' : text
+  return said.replace(/\s+/g, ' ').trim()
+}
+/** The first message a person sent the ticket after its question. One on a pull request it follows counts only when the question came from there. */
+export function answerTo(ctx: SourceContext, ticket: Ticket, question: NonNullable<NotifiedRecord['question']>): { source: string; text: string } | undefined {
+  const keysOf = (trigger: Trigger | undefined) => trigger?.threads.map(thread => `${thread.source}:${thread.id}`) ?? []
+  const raisedOn = keysOf(ctx.triggers.get(question.raisedBy))
+  const followed = (ticket.follows ?? []).map(follow => follow.thread).filter(thread => !raisedOn.includes(thread))
+  for (const input of ticket.inputs ?? []) {
+    if (input.kind !== 'trigger' || !input.human || input.context || input.at <= question.at) continue
+    const trigger = ctx.triggers.get(input.triggerId ?? '')
+    if (!trigger || Date.parse(trigger.at) - Date.parse(question.at) < ANSWER_AFTER_MS || trigger.meta.signal === 'stop') continue
+    const text = wrote(trigger)
+    if (text && !keysOf(trigger).some(thread => followed.includes(thread))) return { source: trigger.source, text }
+  }
+  return undefined
 }
 
 export function noticeRound(ctx: SourceContext, config: SignalConfig, now: Date, counts: NoticeCounts): void {
@@ -89,23 +113,42 @@ function markEnded(ctx: SourceContext, { ticket, stage }: TicketChange): void {
 }
 
 function announce(ctx: SourceContext, change: TicketChange, group: string, counts: NoticeCounts): void {
-  const transition = transitionOf(change)
-  if (!transition) return
   const { ticket } = change
-  const record = ctx.state.get<NotifiedRecord>(KEYS.notified(ticket.id)) ?? { keys: [] }
-  if (record.keys.includes(transition.key)) return
+  const transition = transitionOf(change)
+  let record = ctx.state.get<NotifiedRecord>(KEYS.notified(ticket.id)) ?? { keys: [] }
+  const fresh = transition && !record.keys.includes(transition.key) ? transition : undefined
+  if (!fresh && !record.question) return
   const trigger = ctx.triggers.get(ticket.origin.triggerId)
   const channel: ChannelRef = trigger?.source === SOURCE && trigger.channel
     ? trigger.channel
     : { source: SOURCE, thread: `${SOURCE}:${ticketThreadId(group, ticket.id)}`, address: { group } }
-  ctx.notify({ id: `signal:notice:${ticket.id}:${transition.key}`, channel, text: noticeText(transition.kind, ticket, originLabel(trigger)), kind: 'notice', ticketId: ticket.id })
-  counts.posted++
-  ctx.state.set<NotifiedRecord>(KEYS.notified(ticket.id), { ...record, keys: [...record.keys, transition.key].slice(-KEPT_KEYS) })
+  const post = (key: string, text: string) => {
+    ctx.notify({ id: `signal:notice:${ticket.id}:${key}`, channel, text, kind: 'notice', ticketId: ticket.id })
+    counts.posted++
+  }
+  const settle = () => {
+    const { question, ...rest } = record
+    if (!question) return
+    const answer = answerTo(ctx, ticket, question)
+    if (answer && answer.source !== SOURCE) post(`answered:${question.id}`, `${subject(ticket.title, originLabel(trigger))}: the question was answered in ${sourceName(answer.source)}:\n${capped(answer.text, ANSWER_MAX)}`)
+    if (answer || ticket.attention?.id !== question.id) record = rest
+  }
+  settle()
+  if (fresh) {
+    post(fresh.key, noticeText(fresh.kind, ticket, originLabel(trigger)))
+    record = { ...record, keys: [...record.keys, fresh.key].slice(-KEPT_KEYS) }
+    const asked = latestReport(ticket)
+    if (fresh.kind === 'question' && ticket.attention && asked) {
+      record.question = { id: ticket.attention.id, at: asked.at, raisedBy: ticket.attention.triggerId ?? ticket.origin.triggerId }
+      settle()
+    }
+  }
+  ctx.state.set<NotifiedRecord>(KEYS.notified(ticket.id), record)
 }
 
-function capped(detail: string): string {
+function capped(detail: string, max = DETAIL_MAX): string {
   const points = [...detail]
-  return points.length > DETAIL_MAX ? `${points.slice(0, DETAIL_MAX - 1).join('')}…` : detail
+  return points.length > max ? `${points.slice(0, max - 1).join('')}…` : detail
 }
 
 function healthRound(ctx: SourceContext, entries: ReturnType<NonNullable<SourceContext['health']>>, group: string, graceSeconds: number, now: Date, counts: NoticeCounts): void {
