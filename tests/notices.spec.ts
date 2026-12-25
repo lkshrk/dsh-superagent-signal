@@ -791,7 +791,7 @@ describe('a question answered elsewhere', () => {
     attention: { id: 'a1', question: 'Which repo?' }, assignments: [{ report: { state: 'waiting', summary: 's', at: iso(2) } }], inputs, updatedAt: iso(seconds), ...overrides })
   const input = (triggerId: string, seconds: number) => ({ kind: 'trigger', triggerId, at: iso(seconds), human: true as const })
   const says = (s: ReturnType<typeof setup>, id: string, source: string, text: string, overrides: Partial<Trigger> = {}) =>
-    s.triggers.set(id, { ...linearTrigger(id), source, text, ...overrides })
+    s.triggers.set(id, { ...linearTrigger(id), source, text, at: iso(7), ...overrides })
   const texts = (s: ReturnType<typeof setup>) => s.sent.slice(1).map(m => m.text)
   const asking = () => {
     const s = setup()
@@ -862,6 +862,44 @@ describe('a question answered elsewhere', () => {
     expect(texts(s)).toEqual([expect.stringMatching(/answered in GitHub:\nBecause$/)])
   })
 
+  it('does not take a message written before the question, or within 5 seconds of it, for an answer', () => {
+    const s = asking()
+    says(s, 'before', 'linear', 'x', { at: iso(1) })
+    says(s, 'close', 'linear', 'y', { at: iso(6.9) })
+    s.put(asked([input('before', 8), input('close', 8)], 8), question)
+    s.round(at(10), quiet)
+    expect(texts(s)).toEqual([])
+    says(s, 'p1', 'linear', 'web')
+    s.put(asked([input('before', 8), input('close', 8), input('p1', 9)], 9), question)
+    s.round(at(15), quiet)
+    expect(texts(s)).toEqual([expect.stringMatching(/:\nweb$/)])
+  })
+
+  it('shows the comment of a new Linear session, and takes neither a delegation nor an empty message for an answer', () => {
+    const s = asking()
+    const text = 'Parent: ENG-1 https://linear.app/x\n\nUse web\n\n(ENG-12: Fix login)'
+    says(s, 'delegated', 'linear', 'ENG-12: Fix login', { meta: { kind: 'session' } })
+    says(s, 'chain', 'linear', 'ENG-12: Fix login', { meta: { kind: 'chain' } })
+    says(s, 'empty', 'linear', ' ', { meta: { kind: 'prompt' } })
+    says(s, 'comment', 'linear', text, { meta: { kind: 'session', comment: 'Use web' } })
+    const none = [input('delegated', 8), input('chain', 8), input('empty', 8)]
+    s.put(asked(none, 8), question)
+    s.round(at(10), quiet)
+    expect(texts(s)).toEqual([])
+    s.put(asked([...none, input('comment', 9)], 9), question)
+    s.round(at(15), quiet)
+    expect(texts(s)).toEqual([expect.stringMatching(/:\nUse web$/)])
+  })
+
+  it('posts the question and its answer when both are there in one round', () => {
+    const s = setup()
+    started(s)
+    says(s, 'p1', 'linear', 'web')
+    s.put(asked([input('p1', 8)], 8), question)
+    s.round(at(10), quiet)
+    expect(s.sent.map(m => m.id)).toEqual(['signal:notice:T1:attention:a1', 'signal:notice:T1:answered:a1'])
+  })
+
   it('cuts a long answer and forgets a question the worker withdrew', () => {
     const s = asking()
     says(s, 'p1', 'linear', 'x'.repeat(500))
@@ -871,7 +909,7 @@ describe('a question answered elsewhere', () => {
     const other = asking()
     other.put(asked([], 6, { attention: undefined }), working)
     other.round(at(10), quiet)
-    says(other, 'p1', 'linear', 'later')
+    says(other, 'p1', 'linear', 'later', { at: iso(12) })
     other.put(asked([input('p1', 12)], 12, { attention: undefined }), working)
     other.round(at(15), quiet)
     expect(texts(other)).toEqual([])

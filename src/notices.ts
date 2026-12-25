@@ -9,6 +9,8 @@ export const NOTICE_INTERVAL_MS = 5000
 export const HOST_HEALTH_ENTRIES: readonly string[] = ['reply', 'relay', 'assessment', 'notice', 'runtime', 'evals', 'models', 'worker', 'launch', 'delivery', 'archive', HEALTH]
 const DETAIL_MAX = 300
 const ANSWER_MAX = 200
+/** Someone who saw the question writes later than this; less can be a message from before it, by a clock that is ahead. */
+const ANSWER_AFTER_MS = 5000
 const PAGE = 100
 const KEPT_KEYS = 20
 
@@ -42,15 +44,23 @@ export function noticeText(kind: NoticeKind, ticket: Ticket, origin: string): st
   }
 }
 
+/** What a person wrote in a message; a delegated Linear Issue brings its description but no comment. */
+function wrote({ source, meta, text }: Trigger): string {
+  const opens = source === 'linear' && (meta.kind === 'session' || meta.kind === 'chain')
+  const said = typeof meta.comment === 'string' ? meta.comment : opens ? '' : text
+  return said.replace(/\s+/g, ' ').trim()
+}
 /** The first message a person sent the ticket after its question. One on a pull request it follows counts only when the question came from there. */
-export function answerTo(ctx: SourceContext, ticket: Ticket, question: NonNullable<NotifiedRecord['question']>): Trigger | undefined {
+export function answerTo(ctx: SourceContext, ticket: Ticket, question: NonNullable<NotifiedRecord['question']>): { source: string; text: string } | undefined {
   const keysOf = (trigger: Trigger | undefined) => trigger?.threads.map(thread => `${thread.source}:${thread.id}`) ?? []
   const raisedOn = keysOf(ctx.triggers.get(question.raisedBy))
   const followed = (ticket.follows ?? []).map(follow => follow.thread).filter(thread => !raisedOn.includes(thread))
   for (const input of ticket.inputs ?? []) {
     if (input.kind !== 'trigger' || !input.human || input.context || input.at <= question.at) continue
     const trigger = ctx.triggers.get(input.triggerId ?? '')
-    if (trigger && trigger.meta.signal !== 'stop' && !keysOf(trigger).some(thread => followed.includes(thread))) return trigger
+    if (!trigger || Date.parse(trigger.at) - Date.parse(question.at) < ANSWER_AFTER_MS || trigger.meta.signal === 'stop') continue
+    const text = wrote(trigger)
+    if (text && !keysOf(trigger).some(thread => followed.includes(thread))) return { source: trigger.source, text }
   }
   return undefined
 }
@@ -120,7 +130,7 @@ function announce(ctx: SourceContext, change: TicketChange, group: string, count
     const { question, ...rest } = record
     if (!question) return
     const answer = answerTo(ctx, ticket, question)
-    if (answer && answer.source !== SOURCE) post(`answered:${question.id}`, `${subject(ticket.title, originLabel(trigger))}: the question was answered in ${sourceName(answer.source)}:\n${capped(answer.text.replace(/\s+/g, ' ').trim(), ANSWER_MAX)}`)
+    if (answer && answer.source !== SOURCE) post(`answered:${question.id}`, `${subject(ticket.title, originLabel(trigger))}: the question was answered in ${sourceName(answer.source)}:\n${capped(answer.text, ANSWER_MAX)}`)
     if (answer || ticket.attention?.id !== question.id) record = rest
   }
   settle()

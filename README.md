@@ -151,7 +151,7 @@ Linear ENG-20 "Fix footer" was closed without merging
 - An open ticket that no longer exists in dsh-superagent leaves the batch. One that ended stays until a summary reports it.
 - Start and summary messages go to the group without a quote. Quoting one starts a new request.
 - A question, block or failure of a ticket that started in Signal is a reply to the request that started it. A ticket from another Source gets it in the group without a quote; quote it to answer, and the answer goes to that ticket.
-- The first message a person sends the ticket after its question counts as the answer, except a stop or a comment on a pull request the ticket follows when the question was not raised there. A question answered in Signal gets no second notice. Quoting an answered question still sends the message to the worker, as a later instruction.
+- The first message a person sends the ticket after its question counts as the answer. It has to be written at least 5 seconds after the question. A stop, an empty message, a new delegation of the Linear issue, and a comment on a pull request the ticket follows (unless the question was raised there) do not count. A comment that mentions the app on Linear counts with dsh-superagent-linear newer than 0.4.0, which passes the comment on by itself. A question answered in Signal gets no second notice. Quoting an answered question still sends the message to the worker, as a later instruction.
 - No message announces a single ticket's end. A Signal request still gets dsh-superagent's own reply on it.
 - On its first start the Source announces nothing from before; it starts watching from then on.
 - After a long dsh outage the next start or summary covers what happened meanwhile.
