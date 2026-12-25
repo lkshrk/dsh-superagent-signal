@@ -21,6 +21,9 @@ export function originLabel(trigger: Trigger | undefined): string {
   }
 }
 
+const SOURCE_NAMES: Record<string, string> = { linear: 'Linear', github: 'GitHub', signal: 'Signal', feishu: 'Feishu' }
+export const sourceName = (source: string): string => SOURCE_NAMES[source] ?? source
+
 export function linearIdentifier(origin: string): string | undefined {
   return /^Linear (\S+)$/.exec(origin)?.[1]
 }

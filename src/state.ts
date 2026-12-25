@@ -19,7 +19,7 @@ export const KEYS = {
 
 export interface MapEntry { thread: string; ticketId?: string; at: string }
 export interface SentRecord { timestamps: number[]; at: string }
-export interface NotifiedRecord { keys: string[]; ended?: string }
+export interface NotifiedRecord { keys: string[]; ended?: string; question?: { id: string; at: string; raisedBy: string } }
 
 const expired = (at: string | undefined, now: Date) => {
   const time = at === undefined ? Number.NaN : Date.parse(at)

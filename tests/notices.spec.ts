@@ -785,3 +785,95 @@ describe('switches and old hosts', () => {
     expect(s.sent).toEqual([])
   })
 })
+
+describe('a question answered elsewhere', () => {
+  const asked = (inputs: Ticket['inputs'] = [], seconds = 2, overrides: Partial<Ticket> = {}) => ticket('T1', {
+    attention: { id: 'a1', question: 'Which repo?' }, assignments: [{ report: { state: 'waiting', summary: 's', at: iso(2) } }], inputs, updatedAt: iso(seconds), ...overrides })
+  const input = (triggerId: string, seconds: number) => ({ kind: 'trigger', triggerId, at: iso(seconds), human: true as const })
+  const says = (s: ReturnType<typeof setup>, id: string, source: string, text: string, overrides: Partial<Trigger> = {}) =>
+    s.triggers.set(id, { ...linearTrigger(id), source, text, ...overrides })
+  const texts = (s: ReturnType<typeof setup>) => s.sent.slice(1).map(m => m.text)
+  const asking = () => {
+    const s = setup()
+    started(s)
+    s.put(asked(), question)
+    s.round(at(5), quiet)
+    expect(s.sent).toHaveLength(1)
+    return s
+  }
+
+  it('says once where and what the first answer was, in the thread of the question', () => {
+    const s = asking()
+    says(s, 'p1', 'linear', 'Use\n\nthe web repo')
+    says(s, 'p2', 'linear', 'No, the API repo')
+    s.put(asked([input('p1', 6)], 6), question)
+    s.round(at(10), quiet)
+    s.put(asked([input('p1', 6), input('p2', 12)], 12), question)
+    s.round(at(15), quiet)
+    s.put(asked([input('p1', 6), input('p2', 12)], 16, { attention: undefined }), working)
+    s.round(at(20), quiet)
+    expect(texts(s)).toEqual(['Linear ENG-12 "Fix login": the question was answered in Linear:\nUse the web repo'])
+    expect(s.sent[1]).toMatchObject({ id: 'signal:notice:T1:answered:a1', channel: s.sent[0]!.channel, ticketId: 'T1' })
+  })
+
+  it('says so when the worker already cleared the question', () => {
+    const s = asking()
+    says(s, 'p1', 'linear', 'web')
+    s.put(asked([input('p1', 6)], 7, { attention: undefined }), working)
+    s.round(at(10), quiet)
+    expect(texts(s)).toHaveLength(1)
+  })
+
+  it('says nothing after an answer in Signal, even when a later one comes from Linear', () => {
+    const s = asking()
+    says(s, 'p1', 'signal', 'web')
+    says(s, 'p2', 'linear', 'api')
+    s.put(asked([input('p1', 6), input('p2', 7)], 7), question)
+    s.round(at(10), quiet)
+    s.round(at(15), quiet)
+    expect(texts(s)).toEqual([])
+  })
+
+  it('does not take earlier messages, stops, bots, context or comments on its pull request for an answer', () => {
+    const s = asking()
+    says(s, 'early', 'linear', 'x')
+    says(s, 'stop', 'linear', 'Stop requested in Linear.', { meta: { signal: 'stop' } })
+    says(s, 'pull', 'github', 'nit', { threads: [{ source: 'github', id: '12' }] })
+    says(s, 'bot', 'github', 'CI')
+    says(s, 'context', 'linear', 'x')
+    const { human: _, ...bot } = input('bot', 7)
+    s.put(asked([input('early', 1), input('stop', 6), input('pull', 6), bot, { ...input('context', 8), context: true }], 8,
+      { follows: [{ thread: 'github:12', own: true }] }), question)
+    s.round(at(10), quiet)
+    expect(texts(s)).toEqual([])
+  })
+
+  it('takes a comment on the pull request for the answer when the question was raised there', () => {
+    const s = setup()
+    started(s)
+    const threads = [{ source: 'github', id: '12' }]
+    says(s, 'review', 'github', 'why?', { threads })
+    says(s, 'pull', 'github', 'Because', { threads })
+    const raised = { attention: { id: 'a1', question: 'Which?', triggerId: 'review' }, follows: [{ thread: 'github:12', own: true }] }
+    s.put(asked([], 2, raised), question)
+    s.round(at(5), quiet)
+    s.put(asked([input('pull', 6)], 6, raised), question)
+    s.round(at(10), quiet)
+    expect(texts(s)).toEqual([expect.stringMatching(/answered in GitHub:\nBecause$/)])
+  })
+
+  it('cuts a long answer and forgets a question the worker withdrew', () => {
+    const s = asking()
+    says(s, 'p1', 'linear', 'x'.repeat(500))
+    s.put(asked([input('p1', 6)], 6), question)
+    s.round(at(10), quiet)
+    expect(texts(s)[0]!.split('\n')[1]).toHaveLength(200)
+    const other = asking()
+    other.put(asked([], 6, { attention: undefined }), working)
+    other.round(at(10), quiet)
+    says(other, 'p1', 'linear', 'later')
+    other.put(asked([input('p1', 12)], 12, { attention: undefined }), working)
+    other.round(at(15), quiet)
+    expect(texts(other)).toEqual([])
+  })
+})
