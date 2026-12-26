@@ -31,9 +31,9 @@ export interface Ticket {
   channels: ChannelRef[]
   origin: { triggerId: string; triggerIds: string[] }
   attention?: { id: string; question: string; triggerId?: string }
-  inputs?: { kind: string; triggerId?: string; at: string; human?: true; context?: true }[]
+  inputs?: { kind: string; triggerId?: string; at: string; human?: true; context?: true; readAt?: string | null }[]
   ended?: { at: string; by: 'executor' | 'human'; outcome: 'completed' | 'merged' | 'closed' | 'dropped' | 'stopped'; reason?: string }
-  assignments: { report?: { state: string; summary: string; at: string } }[]
+  assignments: { report?: { state: string; summary: string; at: string }; idleAt?: string }[]
   follows?: Follow[]
   updatedAt: string
 }

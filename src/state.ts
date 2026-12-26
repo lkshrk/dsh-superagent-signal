@@ -12,6 +12,7 @@ export const KEYS = {
   notified: (ticketId: string) => `${PREFIX.notified}${ticketId}`,
   ticketCursor: 'signal-ticket-cursor',
   batch: 'signal-batch',
+  replied: 'signal-replied',
   progressOff: 'signal-progress-off',
   health: (entry: string) => `signal-health:${entry}`,
   pruned: 'signal-pruned',
@@ -19,7 +20,7 @@ export const KEYS = {
 
 export interface MapEntry { thread: string; ticketId?: string; at: string }
 export interface SentRecord { timestamps: number[]; at: string }
-export interface NotifiedRecord { keys: string[]; ended?: string; question?: { id: string; at: string; raisedBy: string } }
+export interface NotifiedRecord { keys: string[]; ended?: string; question?: { id: string; at: string; raisedBy: string; repeatedFor?: string } }
 
 const expired = (at: string | undefined, now: Date) => {
   const time = at === undefined ? Number.NaN : Date.parse(at)

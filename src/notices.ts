@@ -11,6 +11,7 @@ const DETAIL_MAX = 300
 const ANSWER_MAX = 200
 /** Someone who saw the question writes later than this; less can be a message from before it, by a clock that is ahead. */
 const ANSWER_AFTER_MS = 5000
+const HOW_TO_ANSWER = '\n\nQuote this message to answer.'
 const PAGE = 100
 const KEPT_KEYS = 20
 
@@ -36,11 +37,10 @@ export function transitionOf(change: TicketChange): { key: string; kind: NoticeK
 
 export function noticeText(kind: NoticeKind, ticket: Ticket, origin: string): string {
   const about = subject(ticket.title, origin)
-  const answer = '\n\nQuote this message to answer.'
   switch (kind) {
-    case 'question': return `Question on ${about}:\n${ticket.attention?.question ?? ''}${answer}`
-    case 'blocked': return `${about} is blocked:\n${latestReport(ticket)?.summary ?? ''}${answer}`
-    case 'failed': return `${about} failed:\n${latestReport(ticket)?.summary ?? ''}${answer}`
+    case 'question': return `Question on ${about}:\n${ticket.attention?.question ?? ''}${HOW_TO_ANSWER}`
+    case 'blocked': return `${about} is blocked:\n${latestReport(ticket)?.summary ?? ''}${HOW_TO_ANSWER}`
+    case 'failed': return `${about} failed:\n${latestReport(ticket)?.summary ?? ''}${HOW_TO_ANSWER}`
   }
 }
 
@@ -50,25 +50,35 @@ function wrote({ source, meta, text }: Trigger): string {
   const said = typeof meta.comment === 'string' ? meta.comment : opens ? '' : text
   return said.replace(/\s+/g, ' ').trim()
 }
-/** The first message a person sent the ticket after its question. One on a pull request it follows counts only when the question came from there. */
-export function answerTo(ctx: SourceContext, ticket: Ticket, question: NonNullable<NotifiedRecord['question']>): { source: string; text: string } | undefined {
+type Question = NonNullable<NotifiedRecord['question']>
+interface Reply { source: string; text: string; at: string; readAt?: string | null }
+/** The messages people sent the ticket after its question, or after the last one it was repeated for. One on a pull request it follows counts only when the question came from there. */
+export function repliesTo(ctx: SourceContext, ticket: Ticket, question: Question): Reply[] {
+  const replies: Reply[] = []
   const keysOf = (trigger: Trigger | undefined) => trigger?.threads.map(thread => `${thread.source}:${thread.id}`) ?? []
   const raisedOn = keysOf(ctx.triggers.get(question.raisedBy))
   const followed = (ticket.follows ?? []).map(follow => follow.thread).filter(thread => !raisedOn.includes(thread))
   for (const input of ticket.inputs ?? []) {
-    if (input.kind !== 'trigger' || !input.human || input.context || input.at <= question.at) continue
+    if (input.kind !== 'trigger' || !input.human || input.context || input.at <= (question.repeatedFor ?? question.at)) continue
     const trigger = ctx.triggers.get(input.triggerId ?? '')
     if (!trigger || Date.parse(trigger.at) - Date.parse(question.at) < ANSWER_AFTER_MS || trigger.meta.signal === 'stop') continue
     const text = wrote(trigger)
-    if (text && !keysOf(trigger).some(thread => followed.includes(thread))) return { source: trigger.source, text }
+    if (text && !keysOf(trigger).some(thread => followed.includes(thread))) replies.push({ source: trigger.source, text, at: input.at, readAt: input.readAt })
   }
-  return undefined
+  return replies
 }
+
+/** Whether a turn of the ticket's worker ended after it read a message. */
+const turnEndedAfter = (ticket: Ticket, readAt: string | null | undefined) => !!readAt && ticket.assignments.some(({ idleAt, report }) =>
+  (idleAt !== undefined && idleAt > readAt) || (report?.state === 'waiting' && report.at > readAt))
 
 export function noticeRound(ctx: SourceContext, config: SignalConfig, now: Date, counts: NoticeCounts): void {
   const group = groupInternalId(config.groupId)
   if (group === undefined) return
-  if (ctx.tickets.changed && ticketRound(ctx, ctx.tickets.changed, config, group, now, counts) && config.notifyProgress) counts.posted += flushBatch(ctx, config, group, now)
+  if (ctx.tickets.changed && ticketRound(ctx, ctx.tickets.changed, config, group, now, counts)) {
+    if (config.notifyTickets) repeatQuestions(ctx, group, counts)
+    if (config.notifyProgress) counts.posted += flushBatch(ctx, config, group, now)
+  }
   if (config.notifyHealth && ctx.health) healthRound(ctx, ctx.health(), group, config.healthGraceSeconds, now, counts)
 }
 
@@ -112,12 +122,7 @@ function markEnded(ctx: SourceContext, { ticket, stage }: TicketChange): void {
   if (record && record.ended !== ticket.ended.at) ctx.state.set<NotifiedRecord>(KEYS.notified(ticket.id), { ...record, ended: ticket.ended.at })
 }
 
-function announce(ctx: SourceContext, change: TicketChange, group: string, counts: NoticeCounts): void {
-  const { ticket } = change
-  const transition = transitionOf(change)
-  let record = ctx.state.get<NotifiedRecord>(KEYS.notified(ticket.id)) ?? { keys: [] }
-  const fresh = transition && !record.keys.includes(transition.key) ? transition : undefined
-  if (!fresh && !record.question) return
+function poster(ctx: SourceContext, ticket: Ticket, group: string, counts: NoticeCounts) {
   const trigger = ctx.triggers.get(ticket.origin.triggerId)
   const channel: ChannelRef = trigger?.source === SOURCE && trigger.channel
     ? trigger.channel
@@ -126,16 +131,54 @@ function announce(ctx: SourceContext, change: TicketChange, group: string, count
     ctx.notify({ id: `signal:notice:${ticket.id}:${key}`, channel, text, kind: 'notice', ticketId: ticket.id })
     counts.posted++
   }
+  return { origin: originLabel(trigger), post }
+}
+
+const repliedTickets = (ctx: SourceContext) => ctx.state.get<string[]>(KEYS.replied) ?? []
+function setReplied(ctx: SourceContext, id: string, replied: boolean): void {
+  const others = repliedTickets(ctx).filter(other => other !== id)
+  ctx.state.set(KEYS.replied, replied ? [...others, id] : others.length ? others : undefined)
+}
+
+/** Reads the tickets themselves, as dsh-superagent lists no change when a turn ends without a new report. */
+function repeatQuestions(ctx: SourceContext, group: string, counts: NoticeCounts): void {
+  for (const id of repliedTickets(ctx)) {
+    const ticket = ctx.tickets.get(id)
+    const record = ctx.state.get<NotifiedRecord>(KEYS.notified(id))
+    const question = record?.question
+    if (!ticket?.attention || !question || ticket.attention.id !== question.id) { setReplied(ctx, id, false); continue }
+    const reply = repliesTo(ctx, ticket, question).at(-1)
+    if (!reply || !turnEndedAfter(ticket, reply.readAt)) continue
+    const { origin, post } = poster(ctx, ticket, group, counts)
+    post(`attention:${question.id}:again:${reply.at}`, `Question on ${subject(ticket.title, origin)} is still open:\n${ticket.attention.question}${HOW_TO_ANSWER}`)
+    ctx.state.set<NotifiedRecord>(KEYS.notified(id), { ...record, question: { ...question, repeatedFor: reply.at } })
+    setReplied(ctx, id, false)
+  }
+}
+
+function announce(ctx: SourceContext, change: TicketChange, group: string, counts: NoticeCounts): void {
+  const { ticket } = change
+  const transition = transitionOf(change)
+  let record = ctx.state.get<NotifiedRecord>(KEYS.notified(ticket.id)) ?? { keys: [] }
+  const fresh = transition && !record.keys.includes(transition.key) ? transition : undefined
+  if (!fresh && !record.question) return
+  const { origin, post } = poster(ctx, ticket, group, counts)
   const settle = () => {
     const { question, ...rest } = record
     if (!question) return
-    const answer = answerTo(ctx, ticket, question)
-    if (answer && answer.source !== SOURCE) post(`answered:${question.id}`, `${subject(ticket.title, originLabel(trigger))}: the question was answered in ${sourceName(answer.source)}:\n${capped(answer.text, ANSWER_MAX)}`)
-    if (answer || ticket.attention?.id !== question.id) record = rest
+    const answer = repliedTickets(ctx).includes(ticket.id) ? undefined : repliesTo(ctx, ticket, question)[0]
+    if (answer && answer.source !== SOURCE) {
+      post(`answered:${question.id}${question.repeatedFor ? `:${question.repeatedFor}` : ''}`,
+        `${subject(ticket.title, origin)}: the question was answered in ${sourceName(answer.source)}:\n${capped(answer.text, ANSWER_MAX)}`)
+    }
+    if (ticket.attention?.id !== question.id) {
+      record = rest
+      setReplied(ctx, ticket.id, false)
+    } else if (answer) setReplied(ctx, ticket.id, true)
   }
   settle()
   if (fresh) {
-    post(fresh.key, noticeText(fresh.kind, ticket, originLabel(trigger)))
+    post(fresh.key, noticeText(fresh.kind, ticket, origin))
     record = { ...record, keys: [...record.keys, fresh.key].slice(-KEPT_KEYS) }
     const asked = latestReport(ticket)
     if (fresh.kind === 'question' && ticket.attention && asked) {

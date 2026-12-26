@@ -915,3 +915,98 @@ describe('a question answered elsewhere', () => {
     expect(texts(other)).toEqual([])
   })
 })
+
+describe('a question still open after a reply', () => {
+  const says = (s: ReturnType<typeof setup>, id: string, source: string, seconds: number) =>
+    s.triggers.set(id, { ...linearTrigger(id), source, text: 'By the way', at: iso(seconds) })
+  const input = (triggerId: string, seconds: number, read?: number | null) => ({ kind: 'trigger', triggerId, at: iso(seconds), human: true as const,
+    ...read === undefined ? {} : { readAt: read === null ? null : iso(read) } })
+  const open = (inputs: Ticket['inputs'], seconds: number, assignment: Partial<Ticket['assignments'][number]> = {}, overrides: Partial<Ticket> = {}) => ticket('T1', {
+    attention: { id: 'a1', question: 'Which repo?' }, assignments: [{ report: { state: 'progress', summary: 's', at: iso(2) }, ...assignment }], inputs, updatedAt: iso(seconds), ...overrides })
+  const asking = () => {
+    const s = setup()
+    started(s)
+    s.put(open([], 2), question)
+    s.round(at(5), quiet)
+    expect(s.sent).toHaveLength(1)
+    return s
+  }
+  const AGAIN = 'Question on Linear ENG-12 "Fix login" is still open:\nWhich repo?\n\nQuote this message to answer.'
+  const keys = (s: ReturnType<typeof setup>) => s.sent.slice(1).map(m => m.id.replace('signal:notice:T1:', ''))
+
+  it('shows it once more when the turn that read the reply ended, though no change is listed for that', () => {
+    const s = asking()
+    says(s, 'p1', 'signal', 10)
+    s.put(open([input('p1', 10)], 10), question)
+    s.round(at(10), quiet)
+    s.put(open([input('p1', 10, null)], 11), question)
+    s.round(at(11), quiet)
+    s.put(open([input('p1', 10, 12)], 15, { report: { state: 'progress', summary: 'Noted', at: iso(15) }, idleAt: iso(3) }), question)
+    s.round(at(15), quiet)
+    expect(keys(s)).toEqual([])
+    s.ctx.ticketStore.get('T1')!.assignments[0]!.idleAt = iso(20)
+    s.round(at(20), quiet)
+    expect(s.sent[1]).toEqual({ id: `signal:notice:T1:attention:a1:again:${iso(10)}`, channel: s.sent[0]!.channel, text: AGAIN, kind: 'notice', ticketId: 'T1' })
+    s.round(at(25), quiet)
+    s.put(open([input('p1', 10, 12)], 30, { idleAt: iso(29) }), question)
+    s.round(at(30), quiet)
+    expect(s.sent).toHaveLength(2)
+    expect(s.counts.posted).toBe(2)
+  })
+
+  it('shows a question with a default again only once the worker waits', () => {
+    const s = asking()
+    says(s, 'p1', 'signal', 10)
+    s.put(open([input('p1', 10, 11)], 12, { report: { state: 'progress', summary: 's', at: iso(12) } }), working)
+    s.round(at(12), quiet)
+    expect(keys(s)).toEqual([])
+    s.put(open([input('p1', 10, 11)], 20, { report: { state: 'waiting', summary: 's', at: iso(20) } }), question)
+    s.round(at(20), quiet)
+    expect(keys(s)).toEqual([`attention:a1:again:${iso(10)}`])
+  })
+
+  it('waits for the last of several replies and repeats the question once for them, then again after a later one', () => {
+    const s = asking()
+    says(s, 'p1', 'linear', 10); says(s, 'p2', 'signal', 14); says(s, 'p3', 'linear', 31)
+    s.put(open([input('p1', 10, 11), input('p2', 14, null)], 15, { idleAt: iso(15) }), question)
+    s.round(at(15), quiet)
+    expect(keys(s)).toEqual(['answered:a1'])
+    s.put(open([input('p1', 10, 11), input('p2', 14, 16)], 20, { idleAt: iso(20) }), question)
+    s.round(at(20), quiet)
+    expect(keys(s)).toEqual(['answered:a1', `attention:a1:again:${iso(14)}`])
+    s.put(open([input('p1', 10, 11), input('p2', 14, 16), input('p3', 31, 32)], 40, { idleAt: iso(40) }), question)
+    s.round(at(40), quiet)
+    expect(keys(s).slice(2)).toEqual([`answered:a1:${iso(14)}`, `attention:a1:again:${iso(31)}`])
+  })
+
+  it('does not repeat one the worker cleared or replaced, or whose ticket is gone', () => {
+    const replied = [input('p1', 10, 11)]
+    const cases: [(s: ReturnType<typeof setup>) => void, string[]][] = [
+      [s => s.put(open(replied, 20, { idleAt: iso(20) }, { attention: undefined }), working), []],
+      [s => s.put(open(replied, 20, { report: { state: 'progress', summary: 's', at: iso(19) }, idleAt: iso(20) }, { attention: { id: 'a2', question: 'Which branch?' } }), question), ['attention:a2']],
+      [s => { s.ctx.ticketStore.clear() }, []],
+    ]
+    for (const [change, sent] of cases) {
+      const s = asking()
+      says(s, 'p1', 'signal', 10)
+      s.put(open(replied, 12), question)
+      s.round(at(12), quiet)
+      change(s)
+      s.round(at(20), quiet); s.round(at(25), quiet)
+      expect(keys(s)).toEqual(sent)
+      expect(s.ctx.state.get(KEYS.replied)).toBeUndefined()
+    }
+  })
+
+  it('keeps quiet without a reply, and while notifyTickets is off', () => {
+    const s = asking()
+    s.put(open([], 20, { idleAt: iso(20) }), question)
+    s.round(at(20), quiet)
+    says(s, 'p1', 'signal', 21)
+    s.put(open([input('p1', 21, 22)], 23), question)
+    s.round(at(23), quiet)
+    s.put(open([input('p1', 21, 22)], 30, { idleAt: iso(30) }), question)
+    s.round(at(30), { ...quiet, notifyTickets: false })
+    expect(keys(s)).toEqual([])
+  })
+})
