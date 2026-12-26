@@ -61,7 +61,7 @@ A failed pull, including a config read that throws, waits 5 seconds. A 401 makes
 **Notices** run every 5 seconds while the config is complete (`noticeRound`):
 
 1. Read every ticket changed since the ticket cursor through `tickets.changed`, page by page, whatever the switches:
-   - with `notifyTickets`, post a question, block or failure at once, once per transition, and say once when a posted question was answered in another Source, from the ticket's `inputs`;
+   - with `notifyTickets`, post a question, block or failure at once, once per transition, and say once when a posted question was answered in another Source, from the ticket's `inputs`, and post it again when the turn that read a person's reply ended with it still open. The end of a turn is `idleAt` on the assignment or a `waiting` report. `tickets.changed` does not list `idleAt`, so the tickets with such a reply are read each round;
    - with `notifyProgress`, add a ticket whose stage first shows a worker on it (any stage but `working`/`queued` and `ended`) to the current batch as started, and a ticket that ended as ended;
    - store the batch, then the cursor, after each page.
 
@@ -95,7 +95,8 @@ All keys live in the Source's state.
 | `signal-cursor` | number: the hub `seq` to pull after | intake |
 | `signal-map:<timestamp>` | `{ thread: string, ticketId?: string, at: string }` | intake, Channel |
 | `signal-sent:<message id>` | `{ timestamps: number[], at: string }`: the Signal timestamps a dsh-superagent message was posted under | Channel |
-| `signal-notified:<ticket id>` | `{ keys: string[], ended?: string, question?: { id, at, raisedBy } }`: the last 20 transitions announced, the end a summary covered, and the posted question not known to be answered | notices |
+| `signal-notified:<ticket id>` | `{ keys: string[], ended?: string, question?: { id, at, raisedBy, repeatedFor? } }`: the last 20 transitions announced, the end a summary covered, and the posted question while it is open, with the time of the last reply it was repeated for | notices |
+| `signal-replied` | `string[]`: the tickets whose posted question a person replied to and that are not known to have closed or repeated it | notices |
 | `signal-batch` | `{ id, tickets: [{ id, origin, title, issue?, parent?, epic?, started?, announced?, ended?: { at, seen, outcome, pull? }, reported? }], lastStart?, lastEnd? }`: the current batch | notices |
 | `signal-ticket-cursor` | `{ at: string, id: string }`: where `tickets.changed` reads on | notices |
 | `signal-progress-off` | string: the ticket cursor time read while `notifyProgress` was off; removed once digests read past it | notices |
